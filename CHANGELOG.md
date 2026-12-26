@@ -5,6 +5,18 @@ All notable changes to the CHIP for Magento module are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - 2026-12-26
+
+### Security
+- Bind paid callbacks to the stored CHIP purchase id, CHIP/CHIP Vault payment method, and paid amount/currency; reject mismatches.
+- Reload the order inside the payment lock before applying state transitions so concurrent callbacks cannot apply stale state.
+- Redact API logs recursively (including escaped quotes, `recurring_token`, client PII, `cc`, `bcc`, `legal_name`).
+- Cache the CHIP public key for 300 seconds and never cache failed or empty responses.
+- Pin CI workflow actions to full commit SHAs and use read-only permissions.
+
+### Fixed
+- Reject saved-card charges when the order has no payment object, and avoid storing a recurring token for a paid callback that fails the amount/currency check.
+
 ## [1.1.0] - 2026-08-24
 
 ### Added
