@@ -306,13 +306,13 @@ class Api
     /**
      * Redact sensitive fields from a serialized API response before logging.
      *
-     * The CHIP purchase response can contain cardholder name and masked PAN
-     * (PII). Masked PAN is not a full card number, but the cardholder name is
-     * personal data that should not land in debug/error logs. Replace those
-     * values with a placeholder so logging stays safe to enable.
+     * The CHIP purchase response can contain cardholder name, masked PAN,
+     * recurring tokens and customer contact/address details. Redact them
+     * before the response reaches an error or debug log.
      *
-     * Handles both JSON ("cardholder_name":"John Doe") and print_r
-     * ([cardholder_name] => John Doe) serialization forms.
+     * JSON bodies are decoded and redacted by key recursively, so escaped
+     * quotes and nested client objects are handled. The fallback patterns
+     * cover print_r-style arrays and malformed/truncated JSON bodies.
      *
      * @param string $text Serialized response text.
      * @return string Redacted text.
@@ -323,30 +323,83 @@ class Api
             return $text;
         }
 
-        // JSON form: "cardholder_name":"John Doe" (value is quoted).
-        $text = preg_replace(
-            '/(["\']cardholder_name["\']\s*[:=]\s*["\']?)([^,"\']*)(["\']?)/i',
-            '$1[REDACTED]$3',
-            $text
-        );
-        $text = preg_replace(
-            '/(["\']masked_pan["\']\s*[:=]\s*["\']?)([^,"\']*)(["\']?)/i',
-            '$1[REDACTED]$3',
-            $text
-        );
+        $decoded = json_decode($text, true);
+        if (is_array($decoded)) {
+            $encoded = json_encode($this->redactArray($decoded));
+            return $encoded === false ? '[REDACTED JSON]' : $encoded;
+        }
 
-        // print_r form: [cardholder_name] => John Doe
-        $text = preg_replace(
-            '/(\[cardholder_name\]\s*=>\s*)([^\n]+)/i',
-            '$1[REDACTED]',
-            $text
-        );
-        $text = preg_replace(
-            '/(\[masked_pan\]\s*=>\s*)([^\n]+)/i',
-            '$1[REDACTED]',
-            $text
-        );
+        foreach ($this->sensitiveKeys() as $key) {
+            // print_r form: [cardholder_name] => John Doe
+            $text = preg_replace(
+                '/(\[' . preg_quote($key, '/') . '\]\s*=>\s*)[^\n]+/i',
+                '$1[REDACTED]',
+                $text
+            );
+            // JSON string value, including escaped quotes.
+            $text = preg_replace(
+                '/(["\']' . preg_quote($key, '/') . '["\']\s*[:=]\s*")(?:[^"\\\\]|\\\\.)*(")/i',
+                '$1[REDACTED]$2',
+                $text
+            );
+            // Unquoted scalar value.
+            $text = preg_replace(
+                '/(["\']' . preg_quote($key, '/') . '["\']\s*[:=]\s*)([^,\s"\']+)/i',
+                '$1[REDACTED]',
+                $text
+            );
+        }
 
         return $text;
+    }
+
+    /**
+     * Redact sensitive keys in a decoded JSON array recursively.
+     *
+     * @param array $data Decoded data.
+     * @return array
+     */
+    protected function redactArray($data)
+    {
+        $keys = array_map('strtolower', $this->sensitiveKeys());
+
+        foreach ($data as $key => $value) {
+            if (in_array(strtolower((string) $key), $keys, true)) {
+                $data[$key] = '[REDACTED]';
+            } elseif (is_array($value)) {
+                $data[$key] = $this->redactArray($value);
+            }
+        }
+
+        return $data;
+    }
+
+    /**
+     * Keys whose values must never reach a log.
+     *
+     * @return array
+     */
+    protected function sensitiveKeys()
+    {
+        return array(
+            'cardholder_name',
+            'masked_pan',
+            'recurring_token',
+            'card_number',
+            'cvv',
+            'email',
+            'phone',
+            'full_name',
+            'street_address',
+            'shipping_street_address',
+            'zip_code',
+            'shipping_zip_code',
+            'city',
+            'shipping_city',
+            'state',
+            'shipping_state',
+            'personal_code',
+            'bank_account',
+        );
     }
 }

@@ -636,11 +636,23 @@ class Chip extends AbstractMethod
         );
 
         $payment = $this->api->createPayment($params);
-        if (!is_array($payment) || !isset($payment['id'])) {
+        if (!is_array($payment)
+            || !isset($payment['id'])
+            || !is_scalar($payment['id'])
+            || (string) $payment['id'] === ''
+        ) {
             throw new LocalizedException(__('Unable to create CHIP payment. Please try again.'));
         }
 
-        $charge = $this->api->chargePayment($payment['id'], array('recurring_token' => $recurringToken));
+        $purchaseId = (string) $payment['id'];
+        $paymentInfo = $order->getPayment();
+        if ($paymentInfo) {
+            $paymentInfo->setAdditionalInformation('chip_purchase_id', $purchaseId);
+            $paymentInfo->setTransactionId($purchaseId);
+            $paymentInfo->save();
+        }
+
+        $charge = $this->api->chargePayment($purchaseId, array('recurring_token' => $recurringToken));
 
         return $charge;
     }

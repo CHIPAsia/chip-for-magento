@@ -116,6 +116,10 @@ class CallbackBase extends Action
             return $this->getResponse()->setHttpResponseCode(404);
         }
 
+        if (!$this->orderUpdater->isPaymentBoundToOrder($order, $paymentData)) {
+            return $this->getResponse()->setHttpResponseCode(403);
+        }
+
         // Store a recurring token (saved card) when CHIP reports one.
         if (!empty($paymentData['is_recurring_token']) || !empty($paymentData['recurring_token'])) {
             $this->tokenManager->storeRecurringToken($paymentData, $order->getPayment());
