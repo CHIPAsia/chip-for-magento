@@ -12,6 +12,7 @@
 namespace CHIPAsia\ChipPaymentGateway\Model;
 
 use Magento\Framework\App\Config\ScopeConfigInterface;
+use Magento\Framework\App\CacheInterface;
 use Magento\Store\Model\ScopeInterface;
 use Magento\Framework\Encryption\EncryptorInterface;
 use Psr\Log\LoggerInterface;
@@ -21,6 +22,16 @@ use Psr\Log\LoggerInterface;
  */
 class SignatureVerifier
 {
+    /**
+     * Public key cache lifetime in seconds.
+     */
+    const CACHE_LIFETIME = 300;
+
+    /**
+     * Public key cache tag.
+     */
+    const CACHE_TAG = 'chip_public_key';
+
     /**
      * @var ScopeConfigInterface
      */
@@ -42,6 +53,11 @@ class SignatureVerifier
     protected $logger;
 
     /**
+     * @var CacheInterface
+     */
+    protected $cache;
+
+    /**
      * @var string
      */
     protected $cachedPublicKey;
@@ -51,17 +67,20 @@ class SignatureVerifier
      * @param Api $api
      * @param EncryptorInterface $encryptor
      * @param LoggerInterface $logger
+     * @param CacheInterface $cache
      */
     public function __construct(
         ScopeConfigInterface $scopeConfig,
         Api $api,
         EncryptorInterface $encryptor,
-        LoggerInterface $logger
+        LoggerInterface $logger,
+        CacheInterface $cache
     ) {
         $this->scopeConfig = $scopeConfig;
         $this->api = $api;
         $this->encryptor = $encryptor;
         $this->logger = $logger;
+        $this->cache = $cache;
     }
 
     /**
@@ -128,8 +147,25 @@ class SignatureVerifier
             }
         }
 
+        $cacheKey = 'chip_public_key_' . hash('sha256', $brandId . ':' . $secretKey);
+        $cached = $this->cache->load($cacheKey);
+        if (is_string($cached) && strpos($cached, 'BEGIN PUBLIC KEY') !== false) {
+            $this->cachedPublicKey = $cached;
+            return $this->cachedPublicKey;
+        }
+
         $this->api->setCredentials($secretKey, $brandId);
         $this->cachedPublicKey = $this->api->getPublicKey();
+        if (is_string($this->cachedPublicKey)
+            && strpos($this->cachedPublicKey, 'BEGIN PUBLIC KEY') !== false
+        ) {
+            $this->cache->save(
+                $this->cachedPublicKey,
+                $cacheKey,
+                array(self::CACHE_TAG),
+                self::CACHE_LIFETIME
+            );
+        }
 
         return $this->cachedPublicKey;
     }

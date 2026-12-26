@@ -604,6 +604,13 @@ class Chip extends AbstractMethod
 
         $this->api->setCredentials($secretKey, $brandId);
 
+        $paymentInfo = $order->getPayment();
+        if (!$paymentInfo) {
+            throw new LocalizedException(
+                __('Unable to charge saved card: order has no payment information.')
+            );
+        }
+
         $storeId = $order->getStoreId();
         $baseUrl = $this->urlBuilder->getBaseUrl(array('_scope' => $storeId));
         $callbackUrl = $baseUrl . 'chip/payment/callback';
@@ -636,11 +643,20 @@ class Chip extends AbstractMethod
         );
 
         $payment = $this->api->createPayment($params);
-        if (!is_array($payment) || !isset($payment['id'])) {
+        if (!is_array($payment)
+            || !isset($payment['id'])
+            || !is_scalar($payment['id'])
+            || (string) $payment['id'] === ''
+        ) {
             throw new LocalizedException(__('Unable to create CHIP payment. Please try again.'));
         }
 
-        $charge = $this->api->chargePayment($payment['id'], array('recurring_token' => $recurringToken));
+        $purchaseId = (string) $payment['id'];
+        $paymentInfo->setAdditionalInformation('chip_purchase_id', $purchaseId);
+        $paymentInfo->setTransactionId($purchaseId);
+        $paymentInfo->save();
+
+        $charge = $this->api->chargePayment($purchaseId, array('recurring_token' => $recurringToken));
 
         return $charge;
     }
