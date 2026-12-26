@@ -185,9 +185,11 @@ class OrderUpdater
     /**
      * Compare a paid purchase's total and currency with the order.
      *
-     * The order total was sent to CHIP as total_override. Accept either
-     * total_override or the calculated total when present; skip the check
-     * only when the response does not carry enough purchase detail.
+     * CHIP returns the amount actually charged in total_override (the order
+     * total sent to CHIP). Only when there is no override does the calculated
+     * total represent the paid amount. A present purchase object must carry a
+     * valid amount and currency that both match the order; the comparison is
+     * skipped only when the response has no purchase details at all.
      *
      * @param Order $order
      * @param array $paymentData
@@ -196,33 +198,89 @@ class OrderUpdater
     public function paymentMatchesOrderAmount(Order $order, $paymentData)
     {
         if (!is_array($paymentData)
-            || !isset($paymentData['purchase'])
-            || !is_array($paymentData['purchase'])
+            || !array_key_exists('purchase', $paymentData)
         ) {
             return true;
         }
 
-        $purchase = $paymentData['purchase'];
-        $currency = isset($purchase['currency']) && is_scalar($purchase['currency'])
-            ? (string) $purchase['currency']
-            : '';
-        $candidates = array();
-
-        foreach (array('total_override', 'total') as $field) {
-            if (isset($purchase[$field]) && is_numeric($purchase[$field])) {
-                $candidates[] = (int) $purchase[$field];
-            }
+        if (!is_array($paymentData['purchase'])) {
+            return false;
         }
 
-        if (empty($candidates) || $currency === '') {
-            return true;
+        $purchase = $paymentData['purchase'];
+        if (array_key_exists('total_override', $purchase)
+            && $purchase['total_override'] !== null
+        ) {
+            $amount = $this->parseMinorAmount($purchase['total_override']);
+        } elseif (array_key_exists('total', $purchase)
+            && $purchase['total'] !== null
+        ) {
+            $amount = $this->parseMinorAmount($purchase['total']);
+        } else {
+            return false;
+        }
+
+        if ($amount === null) {
+            return false;
+        }
+
+        if (!isset($purchase['currency']) || !is_string($purchase['currency'])) {
+            return false;
+        }
+
+        $currency = trim($purchase['currency']);
+        if ($currency === '') {
+            return false;
         }
 
         $orderTotal = (int) round((float) $order->getGrandTotal() * 100);
-        $orderCurrency = (string) $order->getOrderCurrencyCode();
+        $orderCurrency = trim((string) $order->getOrderCurrencyCode());
+        if ($orderCurrency === '') {
+            return false;
+        }
 
-        return in_array($orderTotal, $candidates, true)
-            && strtoupper($currency) === strtoupper($orderCurrency);
+        return $amount === $orderTotal
+            && strcasecmp($currency, $orderCurrency) === 0;
+    }
+
+    /**
+     * Parse a CHIP minor-unit amount, rejecting fractional/invalid values.
+     *
+     * @param mixed $value
+     * @return int|null
+     */
+    protected function parseMinorAmount($value)
+    {
+        if (is_int($value)) {
+            return $value >= 0 ? $value : null;
+        }
+
+        if (is_float($value)) {
+            if (!is_finite($value)
+                || $value < 0
+                || floor($value) != $value
+                || $value > PHP_INT_MAX
+            ) {
+                return null;
+            }
+            return (int) $value;
+        }
+
+        if (is_string($value)) {
+            $value = trim($value);
+            if ($value === '' || preg_match('/^[0-9]+$/', $value) !== 1) {
+                return null;
+            }
+            $max = (string) PHP_INT_MAX;
+            if (strlen($value) > strlen($max)
+                || (strlen($value) === strlen($max) && strcmp($value, $max) > 0)
+            ) {
+                return null;
+            }
+            return (int) $value;
+        }
+
+        return null;
     }
 
     /**

@@ -336,21 +336,143 @@ class Api
                 '$1[REDACTED]',
                 $text
             );
-            // JSON string value, including escaped quotes.
-            $text = preg_replace(
-                '/(["\']' . preg_quote($key, '/') . '["\']\s*[:=]\s*")(?:[^"\\\\]|\\\\.)*(")/i',
-                '$1[REDACTED]$2',
-                $text
-            );
-            // Unquoted scalar value.
-            $text = preg_replace(
-                '/(["\']' . preg_quote($key, '/') . '["\']\s*[:=]\s*)([^,\s"\']+)/i',
-                '$1[REDACTED]',
-                $text
-            );
+        }
+
+        // Malformed or truncated JSON: scan key/value pairs so unterminated
+        // strings, arrays and objects cannot leak past the redaction.
+        foreach ($this->sensitiveKeys() as $key) {
+            $text = $this->redactFallbackKey($text, $key);
         }
 
         return $text;
+    }
+
+    /**
+     * Redact one sensitive key in malformed or truncated JSON text.
+     *
+     * Handles quoted strings (including unterminated strings redacted through
+     * the end of input), arrays/objects whether complete or truncated, and
+     * unquoted scalar values.
+     *
+     * @param string $text
+     * @param string $key
+     * @return string
+     */
+    protected function redactFallbackKey($text, $key)
+    {
+        $pattern = '/(["\'])' . preg_quote($key, '/') . '\1\s*[:=]\s*/i';
+        if (!preg_match_all($pattern, $text, $matches, PREG_OFFSET_CAPTURE)) {
+            return $text;
+        }
+
+        $length = strlen($text);
+        $cursor = 0;
+        $result = '';
+
+        foreach ($matches[0] as $match) {
+            $matchText = $match[0];
+            $matchOffset = $match[1];
+            if ($matchOffset < $cursor) {
+                continue;
+            }
+
+            $valueStart = $matchOffset + strlen($matchText);
+            $valueEnd = $valueStart;
+            $replacement = $this->redactFallbackValue($text, $valueStart, $length, $valueEnd);
+            if ($replacement === null) {
+                continue;
+            }
+
+            $result .= substr($text, $cursor, $matchOffset - $cursor);
+            $result .= $matchText . $replacement;
+            $cursor = $valueEnd;
+        }
+
+        $result .= substr($text, $cursor);
+
+        return $result;
+    }
+
+    /**
+     * Build a redacted replacement for a fallback JSON value.
+     *
+     * @param string $text
+     * @param int $start Offset of the value.
+     * @param int $length Total text length.
+     * @param int $end Output: offset just past the consumed value.
+     * @return string|null Replacement text, or null when no value is present.
+     */
+    protected function redactFallbackValue($text, $start, $length, &$end)
+    {
+        $end = $start;
+        if ($start >= $length) {
+            return null;
+        }
+
+        $first = $text[$start];
+
+        if ($first === '"' || $first === "'") {
+            $i = $start + 1;
+            while ($i < $length) {
+                if ($text[$i] === '\\') {
+                    $i += 2;
+                    continue;
+                }
+                if ($text[$i] === $first) {
+                    $i++;
+                    break;
+                }
+                $i++;
+            }
+            $end = $i > $length ? $length : $i;
+            return $first . '[REDACTED]' . $first;
+        }
+
+        if ($first === '[' || $first === '{') {
+            $depth = 0;
+            $i = $start;
+            while ($i < $length) {
+                $ch = $text[$i];
+                if ($ch === '"' || $ch === "'") {
+                    $quote = $ch;
+                    $i++;
+                    while ($i < $length) {
+                        if ($text[$i] === '\\') {
+                            $i += 2;
+                            continue;
+                        }
+                        if ($text[$i] === $quote) {
+                            $i++;
+                            break;
+                        }
+                        $i++;
+                    }
+                    continue;
+                }
+                if ($ch === '[' || $ch === '{') {
+                    $depth++;
+                } elseif ($ch === ']' || $ch === '}') {
+                    $depth--;
+                    if ($depth === 0) {
+                        $i++;
+                        break;
+                    }
+                }
+                $i++;
+            }
+            $end = $i > $length ? $length : $i;
+            return '[REDACTED]';
+        }
+
+        $i = $start;
+        while ($i < $length && strpos(" \t\r\n,\"'}]", $text[$i]) === false) {
+            $i++;
+        }
+        if ($i === $start) {
+            return null;
+        }
+        $end = $i;
+        return '[REDACTED]';
     }
 
     /**
@@ -388,8 +510,11 @@ class Api
             'card_number',
             'cvv',
             'email',
+            'cc',
+            'bcc',
             'phone',
             'full_name',
+            'legal_name',
             'street_address',
             'shipping_street_address',
             'zip_code',
